@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.fenetres"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 3
+        versionName = "0.3"
     }
 
     compileOptions {
@@ -23,4 +23,15 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+}
+
+dependencies {
+    // Shizuku : donne à l'app le droit de lancer des commandes système (mode fenêtre libre)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

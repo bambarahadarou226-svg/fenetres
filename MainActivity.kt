@@ -3,11 +3,13 @@ package com.example.fenetres
 import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -19,18 +21,41 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
 
     private enum class Mode { HAUT, BAS, FLOTTANTE }
 
+    private val requestCode = 100
+
     private var mode = Mode.HAUT
     private var cascade = 0
+    private var lastResult = ""
     private val modeButtons = mutableMapOf<Mode, Button>()
     private var apps: List<ResolveInfo> = emptyList()
+    private lateinit var statusView: TextView
+
+    // Réponse de Shizuku quand on lui demande l'autorisation
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        runOnUiThread {
+            lastResult = if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                "Shizuku autorisé : touche de nouveau l'application."
+            } else {
+                "Autorisation Shizuku refusée."
+            }
+            refreshStatus()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        try {
+            Shizuku.addRequestPermissionResultListener(permissionListener)
+        } catch (e: Throwable) {
+            // ignoré : l'état sera visible dans la zone de diagnostic
+        }
 
         // Liste des applications du téléphone (sauf celle-ci)
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -50,7 +75,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Fenêtres"
+            text = "Fenêtres v0.3"
             textSize = 24f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.BLACK)
@@ -58,9 +83,20 @@ class MainActivity : Activity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "Choisis la position, puis touche une application."
+            text = "Touche une application pour l'ouvrir en fenêtre libre. " +
+                "Avec Shizuku, la taille est celle par défaut : les boutons de position " +
+                "ne servent pas encore."
             setPadding(dp(16), 0, dp(16), dp(8))
         })
+
+        // Zone de diagnostic : indique ce que le téléphone accepte
+        statusView = TextView(this).apply {
+            text = diagnostic()
+            textSize = 12f
+            setTextColor(Color.DKGRAY)
+            setPadding(dp(16), 0, dp(16), dp(8))
+        }
+        root.addView(statusView)
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -100,8 +136,66 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+    }
+
+    override fun onDestroy() {
+        try {
+            Shizuku.removeRequestPermissionResultListener(permissionListener)
+        } catch (e: Throwable) {
+            // ignoré
+        }
+        super.onDestroy()
+    }
+
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
+
+    private fun yesNo(value: Boolean): String = if (value) "oui" else "non"
+
+    private fun readSetting(name: String): Boolean =
+        try {
+            Settings.Global.getInt(contentResolver, name, 0) == 1
+        } catch (e: Throwable) {
+            false
+        }
+
+    private fun shizukuRunning(): Boolean =
+        try {
+            Shizuku.pingBinder()
+        } catch (e: Throwable) {
+            false
+        }
+
+    private fun shizukuGranted(): Boolean =
+        try {
+            shizukuRunning() && !Shizuku.isPreV11() &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (e: Throwable) {
+            false
+        }
+
+    // Résumé de ce que le système du téléphone accepte
+    private fun diagnostic(): String {
+        val feature = packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+        val freeform = readSetting("enable_freeform_support")
+        val resizable = readSetting("force_resizable_activities")
+        var text = "Système compatible fenêtres libres : " + yesNo(feature) + "\n" +
+            "Réglage « fenêtres de forme libre » : " + yesNo(freeform) + "\n" +
+            "Réglage « applis non redimensionnables » : " + yesNo(resizable) + "\n" +
+            "Shizuku démarré : " + yesNo(shizukuRunning()) + "\n" +
+            "Shizuku autorisé pour cette app : " + yesNo(shizukuGranted())
+        if (lastResult.isNotEmpty()) {
+            text += "\n\n" + lastResult
+        }
+        return text
+    }
+
+    private fun refreshStatus() {
+        statusView.text = diagnostic()
+    }
 
     private fun refreshButtons() {
         for ((m, button) in modeButtons) {
@@ -110,7 +204,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // Calcule la position et la taille de la fenêtre
+    // Calcule la position et la taille de la fenêtre (utilisé seulement sans Shizuku)
     private fun boundsFor(m: Mode): Rect {
         val screen = windowManager.currentWindowMetrics.bounds
         val w = screen.width()
@@ -128,32 +222,81 @@ class MainActivity : Activity() {
         }
     }
 
-    // Ouvre l'application choisie dans une fenêtre
+    // Ouvre l'application choisie
     private fun open(info: ResolveInfo) {
+        val label = info.loadLabel(packageManager).toString()
         val intent = packageManager.getLaunchIntentForPackage(info.activityInfo.packageName)
         if (intent == null) {
             toast("Impossible d'ouvrir cette application")
             return
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val component = intent.component
 
+        if (component != null && shizukuRunning()) {
+            if (!shizukuGranted()) {
+                try {
+                    Shizuku.requestPermission(requestCode)
+                    lastResult = "Autorisation Shizuku demandée : accepte, puis touche de nouveau l'application."
+                } catch (e: Throwable) {
+                    lastResult = "Impossible de demander l'autorisation Shizuku : " + e.javaClass.simpleName
+                }
+                refreshStatus()
+                return
+            }
+            launchWithShizuku(label, component.flattenToShortString())
+        } else {
+            launchNormally(label, intent)
+        }
+    }
+
+    // Méthode principale : commande système lancée avec les droits de Shizuku
+    private fun launchWithShizuku(label: String, component: String) {
+        lastResult = "Lancement de $label via Shizuku..."
+        refreshStatus()
+        Thread {
+            val result = try {
+                // 5 = mode "fenêtre libre" (freeform)
+                val output = runShell("am", "start", "--windowingMode", "5", "-n", component)
+                "Commande envoyée pour $label.\n$output"
+            } catch (e: Throwable) {
+                val reason = e.cause ?: e
+                "Erreur Shizuku : " + reason.javaClass.simpleName + " " + (reason.message ?: "")
+            }
+            runOnUiThread {
+                lastResult = result
+                refreshStatus()
+            }
+        }.start()
+    }
+
+    // Lance une commande avec les droits de Shizuku et renvoie ce qu'elle affiche
+    private fun runShell(vararg command: String): String {
+        val method = Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java
+        )
+        method.isAccessible = true
+        val process = method.invoke(null, arrayOf(*command), null, null) as Process
+        val out = process.inputStream.bufferedReader().readText()
+        val err = process.errorStream.bufferedReader().readText()
+        process.waitFor()
+        return (out + err).trim()
+    }
+
+    // Méthode de secours quand Shizuku n'est pas démarré : probablement plein écran
+    private fun launchNormally(label: String, intent: Intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val options = ActivityOptions.makeBasic()
         options.setLaunchBounds(boundsFor(mode))
-
-        // 5 = mode "fenêtre libre" (freeform). Méthode cachée : on tente, sans planter si elle est refusée.
-        try {
-            ActivityOptions::class.java
-                .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                .invoke(options, 5)
-        } catch (e: Throwable) {
-            // ignoré : la position seule peut suffire selon le téléphone
-        }
-
-        try {
+        lastResult = try {
             startActivity(intent, options.toBundle())
+            "Shizuku non démarré : $label lancé normalement (sans fenêtre)."
         } catch (e: Exception) {
-            toast("Erreur : " + e.message)
+            "Erreur de lancement : " + e.message
         }
+        refreshStatus()
     }
 
     private fun toast(message: String) {

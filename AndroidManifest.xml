@@ -1,17 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Permet de lister les applications lançables du téléphone -->
+    <!-- Permission pour parler à l'application Shizuku -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
     <queries>
+        <!-- Permet de lister les applications lançables du téléphone -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- Permet de voir l'application Shizuku -->
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <application
         android:label="Fenêtres"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <activity
             android:name=".MainActivity"
